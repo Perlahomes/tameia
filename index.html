@@ -58,7 +58,7 @@
   .head { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:16px 24px; margin-bottom:24px; }
   .head > div:first-child { flex:1 1 420px; min-width:0; }
   .tablebox { overflow-x:auto; }
-  table { width:100%; min-width:720px; border-collapse:collapse; font-size:15px; }
+  table { width:100%; min-width:880px; border-collapse:collapse; font-size:15px; }
   th { padding:14px 20px; text-align:left; font-size:12px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); border-bottom:1px solid var(--line); }
   td { padding:10px 20px; border-bottom:1px solid #efede8; }
   td.name { font-weight:500; }
@@ -67,6 +67,9 @@
   .num.dirty { border:2px solid var(--gold); background:var(--tint); }
   .chk { display:inline-flex; align-items:center; gap:10px; min-height:44px; cursor:pointer; color:var(--muted); }
   .chk input { width:20px; height:20px; accent-color:var(--ink); }
+  tr.off td.name, tr.off .num, tr.off .chk { opacity:.45; } tr.off td.name { text-decoration:line-through; }
+  .rowbtn { height:44px; padding:0 14px; font-size:14px; font-weight:600; color:var(--ink); background:#fff; border:1px solid var(--field); border-radius:8px; cursor:pointer; white-space:nowrap; }
+  .rowbtn:hover { border-color:var(--ink); }
   .tfoot { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; padding:14px 20px; font-size:14px; color:var(--muted); }
   @media (max-width:560px) { .two { grid-template-columns:1fr; } .cols > section { padding:24px; } }
 </style>
@@ -110,7 +113,9 @@
         <h1>Λήψη αναφοράς</h1>
         <p class="lead" style="margin-bottom:28px">Διάλεξε κατάλυμα και κατέβασε το Excel του, φτιαγμένο από το Hosthub εκείνη τη στιγμή.</p>
         <div class="stack">
-          <div class="field"><label class="f" for="rental">Κατάλυμα</label><select class="input" id="rental"><option value="">Φόρτωση…</option></select></div>
+          <div class="field"><label class="f" for="rental">Κατάλυμα</label>
+            <input class="input" id="rental-search" type="search" placeholder="Αναζήτηση καταλύματος" aria-label="Αναζήτηση καταλύματος" autocomplete="off">
+            <select class="input" id="rental"><option value="">Φόρτωση…</option></select></div>
           <div class="two">
             <div class="field"><label class="f" for="month">Μήνας</label>
               <select class="input" id="month">
@@ -150,10 +155,10 @@
       <div id="settings-msg" class="msg note" role="status" hidden style="margin-bottom:16px"></div>
       <div class="card tablebox">
         <table>
-          <thead><tr><th scope="col">Κατάλυμα</th><th scope="col" style="width:170px">Προμήθεια %</th><th scope="col" style="width:170px">Καθαρισμός €</th><th scope="col" style="width:210px">Καθαρισμός στο σύνολο</th></tr></thead>
+          <thead><tr><th scope="col">Κατάλυμα</th><th scope="col" style="width:170px">Προμήθεια %</th><th scope="col" style="width:170px">Καθαρισμός €</th><th scope="col" style="width:210px">Καθαρισμός στο σύνολο</th><th scope="col" style="width:150px" aria-label="Ενέργεια"></th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
-        <div class="tfoot"><span id="count"></span><span>Τα νέα καταλύματα του Hosthub εμφανίζονται εδώ αυτόματα, με 0 μέχρι να τα συμπληρώσεις</span></div>
+        <div class="tfoot"><span><span id="count"></span><label class="chk" id="hidden-toggle" hidden style="margin-left:20px;min-height:0"><input type="checkbox" id="show-hidden"><span id="hidden-label"></span></label></span><span>Τα νέα καταλύματα του Hosthub εμφανίζονται εδώ αυτόματα, με 0 μέχρι να τα συμπληρώσεις</span></div>
       </div>
     </div>
   </main>
@@ -169,7 +174,8 @@ const $ = (id) => document.getElementById(id);
 
 let session = null;      // { access_token, refresh_token, expires_at, email, can_edit_settings }
 let rentals = [];        // from the function: Hosthub list merged with saved settings
-const edits = new Map(); // hosthub_id -> { commission_percent, cleaning_fee, include_cleaning_in_total }
+let settingsOrder = [];  // the same houses in the order Settings shows them: no values yet first, then A-Z
+const edits = new Map(); // hosthub_id -> the fields changed but not saved yet (commission, cleaning, in-total, hidden)
 
 // sessionStorage keeps the login for this browser tab only; closing the tab signs you out.
 function loadSession() { try { session = JSON.parse(sessionStorage.getItem(STORE) || "null"); } catch { session = null; } }
@@ -209,7 +215,7 @@ async function call(body) {
 // ---------- views ----------
 function show(el, on) { el.hidden = !on; }
 function signedOut(message) {
-  saveSession(null); rentals = []; edits.clear();
+  saveSession(null); rentals = []; settingsOrder = []; edits.clear();
   show($("view-app"), false); show($("view-login"), true);
   $("password").value = "";
   const box = $("login-error"); box.textContent = message || ""; show(box, !!message);
@@ -242,6 +248,11 @@ async function loadRentals() {
     const res = await call({ action: "rentals" });
     const data = await res.json();
     rentals = data.rentals || [];
+    // Sorted once per load, from the SAVED values, so rows do not jump while you type.
+    const byName = (a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" });   // A-Z, case ignored, Greek names last
+    const filled = (r) => (Number(r.commission_percent) > 0 || Number(r.cleaning_fee) > 0 ? 1 : 0);
+    rentals.sort(byName);
+    settingsOrder = [...rentals].sort((a, b) => filled(a) - filled(b) || byName(a, b));
     session.can_edit_settings = !!data.can_edit_settings; saveSession(session);
     fillRentalSelect(); renderSide(); renderRows();
   } catch (e) { if (!e.signedOut) appError(e.message); }
@@ -249,9 +260,13 @@ async function loadRentals() {
 function fillRentalSelect() {
   const sel = $("rental"), keep = sel.value;
   sel.replaceChildren();
-  for (const r of rentals) { const o = document.createElement("option"); o.value = r.hosthub_id; o.textContent = r.name; sel.appendChild(o); }
-  if (keep && rentals.some((r) => r.hosthub_id === keep)) sel.value = keep;
-  $("download").disabled = !rentals.length;
+  const q = $("rental-search").value.trim().toLocaleLowerCase("el");
+  // Houses removed in Settings are not offered here; the search box narrows the list.
+  const shown = rentals.filter((r) => !r.hidden && (!q || r.name.toLocaleLowerCase("el").includes(q)));
+  for (const r of shown) { const o = document.createElement("option"); o.value = r.hosthub_id; o.textContent = r.name; sel.appendChild(o); }
+  if (!shown.length) { const o = document.createElement("option"); o.value = ""; o.textContent = q ? "Κανένα κατάλυμα με αυτό το όνομα" : "Δεν υπάρχουν καταλύματα"; sel.appendChild(o); }
+  if (keep && shown.some((r) => r.hosthub_id === keep)) sel.value = keep;
+  $("download").disabled = !shown.length;
 }
 function renderSide() {
   const r = rentals.find((x) => x.hosthub_id === $("rental").value);
@@ -277,7 +292,7 @@ async function download() {
     msg.className = "msg note"; msg.textContent = "Κατέβηκε το " + name; show(msg, true);
   } catch (e) {
     if (!e.signedOut) { msg.className = "msg bad"; msg.textContent = e.message; show(msg, true); }
-  } finally { btn.disabled = !rentals.length; btn.textContent = "Λήψη Excel"; }
+  } finally { btn.disabled = !$("rental").value; btn.textContent = "Λήψη Excel"; }
 }
 
 // ---------- settings ----------
@@ -308,7 +323,12 @@ function numberCell(r, key, label) {
 function renderRows() {
   const q = $("search").value.trim().toLocaleLowerCase("el");
   const body = $("rows"); body.replaceChildren();
-  const list = rentals.filter((r) => !q || r.name.toLocaleLowerCase("el").includes(q));
+  const removed = rentals.filter((r) => r.hidden).length;
+  show($("hidden-toggle"), removed > 0);
+  $("hidden-label").textContent = "Εμφάνιση αφαιρεμένων (" + removed + ")";
+  const showRemoved = removed > 0 && $("show-hidden").checked;
+  const pool = settingsOrder.filter((r) => showRemoved || !r.hidden);
+  const list = pool.filter((r) => !q || r.name.toLocaleLowerCase("el").includes(q));
   for (const r of list) {
     const tr = document.createElement("tr");
     const name = document.createElement("td"); name.className = "name"; name.textContent = r.name;
@@ -318,16 +338,25 @@ function renderRows() {
     txt.textContent = box.checked ? "Περιλαμβάνεται" : "Δεν περιλαμβάνεται";
     box.addEventListener("change", () => { txt.textContent = box.checked ? "Περιλαμβάνεται" : "Δεν περιλαμβάνεται"; setEdit(r, { include_cleaning_in_total: box.checked }); });
     lab.append(box, txt); totalTd.appendChild(lab);
-    tr.append(name, numberCell(r, "commission_percent", "Ποσοστό προμήθειας"), numberCell(r, "cleaning_fee", "Καθαρισμός"), totalTd);
+    // Remove / put back. A house is never deleted: it is only hidden from Tameia until someone restores it.
+    const off = !!current(r).hidden;
+    const actTd = document.createElement("td"), act = document.createElement("button");
+    act.type = "button"; act.className = "rowbtn";
+    act.textContent = off ? (r.hidden ? "Επαναφορά" : "Αναίρεση") : "Αφαίρεση";
+    act.setAttribute("aria-label", act.textContent + ": " + r.name);
+    act.addEventListener("click", () => { setEdit(r, { hidden: !off }); renderRows(); });
+    actTd.appendChild(act);
+    if (off) tr.className = "off";
+    tr.append(name, numberCell(r, "commission_percent", "Ποσοστό προμήθειας"), numberCell(r, "cleaning_fee", "Καθαρισμός"), totalTd, actTd);
     body.appendChild(tr);
   }
-  $("count").textContent = list.length === rentals.length ? rentals.length + " καταλύματα" : "Εμφανίζονται " + list.length + " από " + rentals.length + " καταλύματα";
+  $("count").textContent = list.length === pool.length ? pool.length + " καταλύματα" : "Εμφανίζονται " + list.length + " από " + pool.length + " καταλύματα";
   renderPending();
 }
 async function save() {
   const btn = $("save"), box = $("settings-msg");
   const rows = rentals.filter((r) => edits.has(r.hosthub_id)).map((r) => { const c = current(r);
-    return { hosthub_id: r.hosthub_id, rental_name: r.name, commission_percent: c.commission_percent, cleaning_fee: c.cleaning_fee, include_cleaning_in_total: c.include_cleaning_in_total }; });
+    return { hosthub_id: r.hosthub_id, rental_name: r.name, commission_percent: c.commission_percent, cleaning_fee: c.cleaning_fee, include_cleaning_in_total: c.include_cleaning_in_total, hidden: !!c.hidden }; });
   if (!rows.length) return;
   btn.disabled = true; btn.textContent = "Αποθήκευση…";
   try {
@@ -359,8 +388,10 @@ $("tab-reports").addEventListener("click", () => openPage("reports"));
 $("tab-settings").addEventListener("click", () => openPage("settings"));
 $("side-edit").addEventListener("click", () => { const r = rentals.find((x) => x.hosthub_id === $("rental").value); openPage("settings"); if (r) { $("search").value = r.name; renderRows(); } });
 $("rental").addEventListener("change", renderSide);
+$("rental-search").addEventListener("input", () => { fillRentalSelect(); renderSide(); });
 $("download").addEventListener("click", download);
 $("search").addEventListener("input", renderRows);
+$("show-hidden").addEventListener("change", renderRows);
 $("save").addEventListener("click", save);
 window.addEventListener("beforeunload", (ev) => { if (edits.size) { ev.preventDefault(); ev.returnValue = ""; } });
 
