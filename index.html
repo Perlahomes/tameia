@@ -70,6 +70,12 @@
   tr.off td.name, tr.off .num, tr.off .chk { opacity:.45; } tr.off td.name { text-decoration:line-through; }
   .rowbtn { height:44px; padding:0 14px; font-size:14px; font-weight:600; color:var(--ink); background:#fff; border:1px solid var(--field); border-radius:8px; cursor:pointer; white-space:nowrap; }
   .rowbtn:hover { border-color:var(--ink); }
+  tr.back td.name { font-weight:700; }
+  .seg { display:inline-flex; border:1px solid var(--field); border-radius:8px; overflow:hidden; background:#fff; }
+  .seg button { height:42px; padding:0 16px; font-size:15px; font-weight:500; color:var(--muted); background:none; border:0; cursor:pointer; white-space:nowrap; }
+  .seg button + button { border-left:1px solid var(--field); }
+  .seg button[aria-pressed="true"] { background:var(--ink); color:#fff; font-weight:600; }
+  td.empty { padding:28px 20px; color:var(--muted); }
   .tfoot { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; padding:14px 20px; font-size:14px; color:var(--muted); }
   @media (max-width:560px) { .two { grid-template-columns:1fr; } .cols > section { padding:24px; } }
 </style>
@@ -147,6 +153,7 @@
       <div class="head">
         <div><h1>Ρυθμίσεις καταλυμάτων</h1><p class="lead">Προμήθεια και καθαρισμός για κάθε κατάλυμα. Οι αναφορές χρησιμοποιούν αυτά τα ποσά από την επόμενη λήψη.</p></div>
         <div class="row" style="gap:12px">
+          <div class="seg" role="group" aria-label="Ποια καταλύματα φαίνονται"><button type="button" id="f-active" aria-pressed="true">Ενεργά</button><button type="button" id="f-hidden" aria-pressed="false">Κρυμμένα</button></div>
           <label class="sr" for="search">Αναζήτηση καταλυμάτων</label>
           <input class="input" id="search" type="search" placeholder="Αναζήτηση" style="height:44px;width:240px;font-size:15px">
           <button type="button" class="btn" id="save" disabled style="height:44px;padding:0 20px;font-size:15px">Αποθήκευση αλλαγών</button>
@@ -158,7 +165,7 @@
           <thead><tr><th scope="col">Κατάλυμα</th><th scope="col" style="width:170px">Προμήθεια %</th><th scope="col" style="width:170px">Καθαρισμός €</th><th scope="col" style="width:210px">Καθαρισμός στο σύνολο</th><th scope="col" style="width:150px" aria-label="Ενέργεια"></th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
-        <div class="tfoot"><span><span id="count"></span><label class="chk" id="hidden-toggle" hidden style="margin-left:20px;min-height:0"><input type="checkbox" id="show-hidden"><span id="hidden-label"></span></label></span><span>Τα νέα καταλύματα του Hosthub εμφανίζονται εδώ αυτόματα, με 0 μέχρι να τα συμπληρώσεις</span></div>
+        <div class="tfoot"><span id="count"></span><span>Τα νέα καταλύματα του Hosthub εμφανίζονται εδώ αυτόματα, με 0 μέχρι να τα συμπληρώσεις</span></div>
       </div>
     </div>
   </main>
@@ -174,6 +181,7 @@ const $ = (id) => document.getElementById(id);
 
 let session = null;      // { access_token, refresh_token, expires_at, email, can_edit_settings }
 let rentals = [];        // from the function: Hosthub list merged with saved settings
+let viewHidden = false;  // Settings shows either the active houses or the hidden ones
 let settingsOrder = [];  // the same houses in the order Settings shows them: no values yet first, then A-Z
 const edits = new Map(); // hosthub_id -> the fields changed but not saved yet (commission, cleaning, in-total, hidden)
 
@@ -215,7 +223,7 @@ async function call(body) {
 // ---------- views ----------
 function show(el, on) { el.hidden = !on; }
 function signedOut(message) {
-  saveSession(null); rentals = []; settingsOrder = []; edits.clear();
+  saveSession(null); rentals = []; settingsOrder = []; viewHidden = false; edits.clear();
   show($("view-app"), false); show($("view-login"), true);
   $("password").value = "";
   const box = $("login-error"); box.textContent = message || ""; show(box, !!message);
@@ -323,11 +331,11 @@ function numberCell(r, key, label) {
 function renderRows() {
   const q = $("search").value.trim().toLocaleLowerCase("el");
   const body = $("rows"); body.replaceChildren();
-  const removed = rentals.filter((r) => r.hidden).length;
-  show($("hidden-toggle"), removed > 0);
-  $("hidden-label").textContent = "Εμφάνιση αφαιρεμένων (" + removed + ")";
-  const showRemoved = removed > 0 && $("show-hidden").checked;
-  const pool = settingsOrder.filter((r) => showRemoved || !r.hidden);
+  const hiddenCount = rentals.filter((r) => r.hidden).length;
+  $("f-active").textContent = "Ενεργά (" + (rentals.length - hiddenCount) + ")";
+  $("f-hidden").textContent = "Κρυμμένα (" + hiddenCount + ")";
+  $("f-active").setAttribute("aria-pressed", String(!viewHidden)); $("f-hidden").setAttribute("aria-pressed", String(viewHidden));
+  const pool = settingsOrder.filter((r) => (viewHidden ? r.hidden : !r.hidden));
   const list = pool.filter((r) => !q || r.name.toLocaleLowerCase("el").includes(q));
   for (const r of list) {
     const tr = document.createElement("tr");
@@ -338,17 +346,25 @@ function renderRows() {
     txt.textContent = box.checked ? "Περιλαμβάνεται" : "Δεν περιλαμβάνεται";
     box.addEventListener("change", () => { txt.textContent = box.checked ? "Περιλαμβάνεται" : "Δεν περιλαμβάνεται"; setEdit(r, { include_cleaning_in_total: box.checked }); });
     lab.append(box, txt); totalTd.appendChild(lab);
-    // Remove / put back. A house is never deleted: it is only hidden from Tameia until someone restores it.
-    const off = !!current(r).hidden;
+    // Hide / show. A house is never deleted: hiding only takes it out of Tameia's lists until someone shows it again.
+    const pending = !!(edits.get(r.hosthub_id) && "hidden" in edits.get(r.hosthub_id));   // changed but not saved yet
     const actTd = document.createElement("td"), act = document.createElement("button");
     act.type = "button"; act.className = "rowbtn";
-    act.textContent = off ? (r.hidden ? "Επαναφορά" : "Αναίρεση") : "Αφαίρεση";
+    act.textContent = pending ? "Αναίρεση" : (r.hidden ? "Εμφάνιση" : "Απόκρυψη");
     act.setAttribute("aria-label", act.textContent + ": " + r.name);
-    act.addEventListener("click", () => { setEdit(r, { hidden: !off }); renderRows(); });
+    act.addEventListener("click", () => { setEdit(r, { hidden: pending ? r.hidden : !r.hidden }); renderRows(); });
     actTd.appendChild(act);
-    if (off) tr.className = "off";
+    if (pending) {
+      tr.className = r.hidden ? "back" : "off";
+      const note = document.createElement("span"); note.className = "tag"; note.textContent = r.hidden ? "Θα εμφανιστεί ξανά" : "Θα κρυφτεί"; name.appendChild(note);
+    }
     tr.append(name, numberCell(r, "commission_percent", "Ποσοστό προμήθειας"), numberCell(r, "cleaning_fee", "Καθαρισμός"), totalTd, actTd);
     body.appendChild(tr);
+  }
+  if (!list.length) {
+    const tr = document.createElement("tr"), td = document.createElement("td"); td.colSpan = 5; td.className = "empty";
+    td.textContent = q ? "Κανένα κατάλυμα με αυτό το όνομα." : (viewHidden ? "Δεν υπάρχουν κρυμμένα καταλύματα." : "Δεν υπάρχουν καταλύματα.");
+    tr.appendChild(td); body.appendChild(tr);
   }
   $("count").textContent = list.length === pool.length ? pool.length + " καταλύματα" : "Εμφανίζονται " + list.length + " από " + pool.length + " καταλύματα";
   renderPending();
@@ -391,7 +407,8 @@ $("rental").addEventListener("change", renderSide);
 $("rental-search").addEventListener("input", () => { fillRentalSelect(); renderSide(); });
 $("download").addEventListener("click", download);
 $("search").addEventListener("input", renderRows);
-$("show-hidden").addEventListener("change", renderRows);
+$("f-active").addEventListener("click", () => { viewHidden = false; renderRows(); });
+$("f-hidden").addEventListener("click", () => { viewHidden = true; renderRows(); });
 $("save").addEventListener("click", save);
 window.addEventListener("beforeunload", (ev) => { if (edits.size) { ev.preventDefault(); ev.returnValue = ""; } });
 
